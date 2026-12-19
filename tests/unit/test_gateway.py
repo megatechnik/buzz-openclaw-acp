@@ -13,7 +13,7 @@ spec.loader.exec_module(a)
 class Response:
     def __enter__(self): return self
     def __exit__(self, *args): pass
-    def __iter__(self): return iter([b'data: {"choices":[{"delta":{"content":"ok"}}]}\n', b'data: [DONE]\n'])
+    def __iter__(self): return iter([b'data: {"choices":[{"delta":{"content":"ok"}}]}\n', b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n', b'data: [DONE]\n'])
 
 class GatewayTests(unittest.TestCase):
     def request(self, mode, session='abc'):

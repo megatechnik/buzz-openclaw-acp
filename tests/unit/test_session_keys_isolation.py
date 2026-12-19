@@ -14,7 +14,7 @@ class Response:
     def __enter__(self): return self
     def __exit__(self, *args): pass
     def __iter__(self):
-        return iter([b'data: {"choices":[{"delta":{"content":"ok"}}]}\n', b'data: [DONE]\n'])
+        return iter([b'data: {"choices":[{"delta":{"content":"ok"}}]}\n', b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n', b'data: [DONE]\n'])
 
 class SessionIsolationTests(unittest.TestCase):
     def test_acp_conversation_keys_stable_and_distinct(self):

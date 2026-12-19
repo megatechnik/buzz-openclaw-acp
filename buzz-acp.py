@@ -312,6 +312,7 @@ def _call_openclaw(session_id: str, user_text: str, system_prompt: str,
     reply_bytes = 0
     max_reply_bytes = 1024 * 1024
     complete = False
+    finished_normally = False
 
     try:
         with _open_gateway(req, timeout=OPENCLAW_TIMEOUT) as resp:
@@ -332,14 +333,20 @@ def _call_openclaw(session_id: str, user_text: str, system_prompt: str,
                 if chunk.get("error"):
                     raise RuntimeError("OpenClaw stream reported an error")
                 choices = chunk.get("choices", [])
-                if not isinstance(choices, list):
+                if not isinstance(choices, list) or len(choices) > 1:
                     raise RuntimeError("Invalid OpenClaw choices")
+                if finished_normally and choices:
+                    raise RuntimeError("OpenClaw sent choices after completion")
                 for choice in choices:
                     if not isinstance(choice, dict):
                         raise RuntimeError("Invalid OpenClaw choice")
+                    if choice.get("index", 0) != 0:
+                        raise RuntimeError("Invalid OpenClaw choice index")
                     reason = choice.get("finish_reason")
                     if reason is not None and reason != "stop":
                         raise RuntimeError("OpenClaw did not finish normally")
+                    if reason == "stop":
+                        finished_normally = True
                 token = choices[0].get("delta", {}).get("content", "") if choices else ""
                 if token:
                     if not isinstance(token, str):
@@ -352,7 +359,7 @@ def _call_openclaw(session_id: str, user_text: str, system_prompt: str,
         log.error("OpenClaw request failed (%s)", type(exc).__name__)
         raise
 
-    if not cancel.is_set() and not complete:
+    if not cancel.is_set() and not (complete and finished_normally):
         raise RuntimeError("OpenClaw stream ended before completion")
     reply = "".join(chunks)
     return reply

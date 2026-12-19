@@ -7,7 +7,7 @@ class Gateway(http.server.BaseHTTPRequestHandler):
  def do_POST(self):
   length=int(self.headers['Content-Length']); body=json.loads(self.rfile.read(length)); self.requests.append((body,dict(self.headers)))
   self.send_response(200); self.send_header('Content-Type','text/event-stream'); self.end_headers()
-  self.wfile.write(b'data: {"choices":[{"delta":{"content":"test reply"}}]}\n\ndata: [DONE]\n\n')
+  self.wfile.write(b'data: {"choices":[{"delta":{"content":"test reply"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
  def log_message(self,*a): pass
 
 class LocalFlow(unittest.TestCase):
