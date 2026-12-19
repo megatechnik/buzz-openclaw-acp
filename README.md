@@ -18,7 +18,9 @@ does not trust channel or author information embedded in prompts. The pilot
 uses thread-scoped sessions; the upstream channel-scoped default caused a
 cross-thread context leak in a test.
 
-Two pilot agents have replied in Buzz and the local automated tests pass, but
+Two pilot agents have replied in Buzz, but the deployed pilot can accept an
+incomplete stream as complete. A stricter fix is under development and is not
+deployed; its current test suite has failing older stream fixtures. In addition,
 real multi-employee acceptance, broader session isolation, host restart and a
 clean reproducible target build remain unverified. Gateway credentials can
 grant broad authority; the pilot is not approved for confidential production

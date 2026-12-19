@@ -14,9 +14,13 @@ results from open acceptance criteria; it contains no deployment credentials.
   A marker shared with one agent was not returned in one second-agent probe.
 - A manually restarted test container retained its Buzz identity and answered
   again. The process health check does not prove end-to-end connectivity.
-- On the development machine, 49 unit tests and 2 integration tests passed.
-  Replay tests include reopening after an abrupt process exit, not interruption
-  of a real message publication.
+- Before the subsequent stream-completion change, 49 unit tests and 2 integration
+  tests passed. Replay tests include reopening after an abrupt process exit, not
+  interruption of a real message publication. This is not the current test result.
+- The deployed pilot can treat a stream lacking an explicit normal finish reason
+  as complete. A stricter local change is not deployed; it passes targeted security
+  tests but fails five existing unit tests and one integration test whose fixtures
+  omit that finish reason. A real gateway probe observed `stop` and `[DONE]`.
 
 ## Not yet accepted
 
