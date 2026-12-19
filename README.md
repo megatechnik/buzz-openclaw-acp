@@ -14,18 +14,21 @@ The experimental Compose pilot uses a separate Buzz identity and configuration
 per OpenClaw agent. Each container can target its own gateway. The adapter
 requires an explicit agent ID, validates structured routing supplied by its
 trusted patched harness, and rejects requests without that trusted route. It
-does not trust channel or author information embedded in prompts. The pilot
-uses thread-scoped sessions; the upstream channel-scoped default caused a
-cross-thread context leak in a test.
+does not trust channel or author information embedded in prompts. The patched
+harness remains thread-scoped for routing. An optional adapter channel mode
+shares context across authorized users and threads in a channel; it is not
+suitable for private per-user conversations.
 
-Two pilot agents have replied in Buzz, but the deployed pilot can accept an
-incomplete stream as complete. A stricter fix is under development and is not
-deployed; its current test suite has failing older stream fixtures. In addition,
-real multi-employee acceptance, broader session isolation, host restart and a
-clean reproducible target build remain unverified. Gateway credentials can
-grant broad authority; the pilot is not approved for confidential production
-use. See [test report](docs/test-report.md), [deployment](docs/deployment.md),
-and [security](docs/security.md) for details and limitations.
+The experimental pilot deployed the stream-completion fix and both initial
+agents replied after deployment. A live support-agent probe confirmed context
+sharing across threads in one channel and isolation from a second channel.
+Eleven containers were subsequently reported healthy, but the nine additional
+agents have not yet been individually tested in Buzz. The healthcheck alone
+does not prove message delivery. Real multi-employee acceptance, broader
+isolation, host restart and a clean reproducible target build remain unverified.
+Gateway credentials can grant broad authority; the pilot is not approved for
+confidential production use. See [test report](docs/test-report.md),
+[deployment](docs/deployment.md), and [security](docs/security.md).
 
 ## Original upstream guide
 

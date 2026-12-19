@@ -45,3 +45,7 @@ from a model or ACP response alone: verify delivery and intended Buzz thread.
 Unknown MCP server configurations are not authority to execute commands. Keep
 production use disabled until the security and employee acceptance tests in the
 original brief are complete.
+
+### Optional shared channel context
+
+`OPENCLAW_SESSION_MODE=channel` shares the OpenClaw conversation across all authorized users and threads within each Buzz channel. Keep `BUZZ_ACP_SESSION_POLICY=thread` for verified routing. Set a unique, stable `BUZZ_CHANNEL_SESSION_NAMESPACE` for each connector identity; changing it starts a different conversation. This mode is not appropriate for confidential per-user conversations. Concurrent turns in the same channel are rejected, not queued. A limited live probe confirmed context sharing across threads in one channel and isolation from a second channel; broader isolation and concurrent operation remain unverified.

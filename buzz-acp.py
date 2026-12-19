@@ -17,8 +17,9 @@ Environment variables:
     OPENCLAW_URL            OpenClaw base URL  (default: http://localhost:18789)
     OPENCLAW_API_KEY        OpenClaw API key   (required if auth is enabled)
     OPENCLAW_AGENT_ID       Explicit OpenClaw agent ID (required)
-    OPENCLAW_SESSION_MODE   acp-session, per-message or fixed (default: acp-session)
+    OPENCLAW_SESSION_MODE   acp-session, channel, per-message or fixed (default: acp-session)
     OPENCLAW_SESSION_KEY    Explicit session key required for fixed mode
+    BUZZ_CHANNEL_SESSION_NAMESPACE  Unique stable connector namespace for channel mode
     OPENCLAW_AGENT_NAME     Display name for logs (default: agent ID)
     BUZZ_RELAY_URL          Buzz relay URL     (for buzz-cli)
     BUZZ_PRIVATE_KEY        Agent Nostr private key (for buzz-cli)
@@ -31,6 +32,7 @@ License: Apache 2.0
 """
 
 import sys
+import hashlib
 import json
 import os
 import re
@@ -64,8 +66,11 @@ AGENT_ID = os.environ.get("OPENCLAW_AGENT_ID", "")
 if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", AGENT_ID):
     raise ValueError("OPENCLAW_AGENT_ID must be a valid explicit agent ID")
 SESSION_MODE = os.environ.get("OPENCLAW_SESSION_MODE", "acp-session")
-if SESSION_MODE not in ("acp-session", "per-message", "fixed"):
+if SESSION_MODE not in ("acp-session", "per-message", "fixed", "channel"):
     raise ValueError("Invalid OPENCLAW_SESSION_MODE")
+CHANNEL_NAMESPACE = os.environ.get("BUZZ_CHANNEL_SESSION_NAMESPACE", "")
+if SESSION_MODE == "channel" and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", CHANNEL_NAMESPACE):
+    raise ValueError("channel mode requires a unique BUZZ_CHANNEL_SESSION_NAMESPACE")
 SESSION_KEY = os.environ.get("OPENCLAW_SESSION_KEY", "")
 if SESSION_MODE == "fixed" and not SESSION_KEY:
     raise ValueError("fixed mode requires OPENCLAW_SESSION_KEY")
@@ -101,6 +106,7 @@ _sessions_lock = threading.Lock()
 # Active run cancel events keyed by ACP session, not JSON-RPC request id.
 _active_runs: dict = {}
 _active_runs_lock = threading.Lock()
+_active_channels = set()
 
 # ---------------------------------------------------------------------------
 # Wire helpers
@@ -298,7 +304,7 @@ def _call_openclaw(session_id: str, user_text: str, system_prompt: str,
     # OpenClaw owns conversation history; do not resend it on each turn.
     messages = [{"role": "user", "content": user_text}]
     payload_obj = {"model": f"openclaw/{AGENT_ID}", "messages": messages, "stream": True}
-    if SESSION_MODE == "acp-session":
+    if SESSION_MODE in ("acp-session", "channel"):
         payload_obj["user"] = f"buzz-connector-{AGENT_ID}-{session_id}"
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if SESSION_MODE == "fixed":
@@ -458,15 +464,24 @@ def _handle_session_prompt(req_id, params: dict) -> None:
         try:
             _verify_agent_target()
             cancel = threading.Event()
+            channel_turn = route.channel_id if SESSION_MODE == "channel" else None
+            gateway_session = session_id
+            if channel_turn:
+                key_material = json.dumps([CHANNEL_NAMESPACE, AGENT_ID, route.channel_id], separators=(",", ":"))
+                gateway_session = "channel-" + hashlib.sha256(key_material.encode()).hexdigest()
             with _active_runs_lock:
                 if session_id in _active_runs:
                     raise RuntimeError("session already has an active turn")
+                if channel_turn and channel_turn in _active_channels:
+                    raise RuntimeError("channel already has an active turn")
                 _active_runs[session_id] = cancel
+                if channel_turn:
+                    _active_channels.add(channel_turn)
             try:
                 if not guard.reserve(route.event_id):
                     raise ValueError("duplicate or previously attempted event")
                 try:
-                    reply = _call_openclaw(session_id, user_message, "", cancel)
+                    reply = _call_openclaw(gateway_session, user_message, "", cancel)
                     if cancel.is_set() or not reply.strip():
                         raise RuntimeError("turn cancelled or empty")
                     if not _post_to_buzz(route.channel_id, reply, route.event_id):
@@ -478,6 +493,8 @@ def _handle_session_prompt(req_id, params: dict) -> None:
             finally:
                 with _active_runs_lock:
                     _active_runs.pop(session_id, None)
+                    if channel_turn:
+                        _active_channels.discard(channel_turn)
         finally:
             guard.close()
         _respond(req_id, {"stopReason": "end_turn"})

@@ -14,9 +14,9 @@ results from open acceptance criteria; it contains no deployment credentials.
   A marker shared with one agent was not returned in one second-agent probe.
 - A manually restarted test container retained its Buzz identity and answered
   again. After the stream-fix rollout, the support container was restarted and
-  both pilot containers reported healthy; a post-restart reply was not checked
-  in this latest restart. The health check does not prove end-to-end connectivity.
-- Locally, 49 unit, 2 integration and 4 security tests passed. Simulated
+  both pilot containers reported healthy; the support log subsequently recorded
+  a published reply. The health check alone does not prove end-to-end connectivity.
+- Locally, 50 unit, 2 integration and 4 security tests passed. Simulated
   Gateway authentication failure, connection failure and timeout did not publish
   or automatically retry an event. These are mocks, not live outage tests. Replay
   tests include reopening after an abrupt process exit, not interruption of a real
@@ -24,8 +24,11 @@ results from open acceptance criteria; it contains no deployment credentials.
 - The pilot uses the stream-completion fix: a real gateway probe observed `stop`
   and `[DONE]`, and both agents replied after deployment. These replies and process
   health checks do not establish full fault tolerance or acceptance.
-- A local cross-channel test rejects reuse of an ACP session across allowed
-  channels. It does not replace a real two-channel isolation test.
+- A live support-agent probe with channel mode shared a marker across threads
+  in one channel and did not reveal it in a second channel. This limited probe
+  does not establish comprehensive isolation. Eleven containers were later
+  reported healthy; the nine newly added agents have not been individually
+  tested in Buzz.
 
 ## Not yet accepted
 
