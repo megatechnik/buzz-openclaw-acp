@@ -16,7 +16,7 @@ results from open acceptance criteria; it contains no deployment credentials.
   again. After the stream-fix rollout, the support container was restarted and
   both pilot containers reported healthy; the support log subsequently recorded
   a published reply. The health check alone does not prove end-to-end connectivity.
-- Locally, 50 unit, 2 integration and 6 security tests passed. A simulated
+- Locally, 50 unit, 2 integration and 7 security tests passed. Invalid routing metadata was also rejected by the adapter before any Gateway request or Buzz publication in a simulated test. A simulated
   concurrent request to a busy channel was rejected while another channel
   proceeded; it was not queued. A simulated retry after the active turn succeeded without a stale replay reservation; whether Buzz actually retries such a request remains unverified. Live concurrent behavior remains unverified. Simulated
   Gateway authentication failure, connection failure and timeout did not publish
