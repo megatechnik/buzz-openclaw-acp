@@ -1,0 +1,14 @@
+.git
+.openclaw
+__pycache__
+*.pyc
+tests
+.env
+*.env
+.env.*
+secrets/
+state/
+*.key
+*.pem
+*.sqlite
+*.sqlite-*

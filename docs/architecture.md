@@ -1,5 +1,11 @@
 # Architecture
 
+> **Upstream reference, not the Megatechnik implementation.** This document
+> describes the original project and contains outdated session, agent and
+> protocol claims. For the actual experimental implementation and its security
+> limits, see [megatechnik-status.md](megatechnik-status.md). In particular,
+> `agent/run` is disabled and the adapter does not keep a local message history.
+
 ## Overview
 
 This integration connects OpenClaw-powered AI agents to a self-hosted Buzz workspace using the Agent Communication Protocol (ACP).

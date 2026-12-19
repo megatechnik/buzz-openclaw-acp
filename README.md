@@ -1,5 +1,35 @@
 # buzz-acp
 
+> **Megatechnik development fork — experimental, not production-ready.** The
+> upstream guide below is retained for attribution and may describe behaviour
+> that is disabled or unsafe in this fork. In particular, this adapter does
+> **not** trust channel or author information parsed from prompt text. Read
+> [test report](docs/test-report.md),
+> [deployment notes](docs/deployment.md), and [security](docs/security.md)
+> before using any instructions below.
+
+## Megatechnik connector: current state
+
+The experimental Compose pilot uses a separate Buzz identity and configuration
+per OpenClaw agent. Each container can target its own gateway. The adapter
+requires an explicit agent ID, validates structured routing supplied by its
+trusted patched harness, and rejects requests without that trusted route. It
+does not trust channel or author information embedded in prompts. The pilot
+uses thread-scoped sessions; the upstream channel-scoped default caused a
+cross-thread context leak in a test.
+
+Two pilot agents have replied in Buzz and the local automated tests pass, but
+real multi-employee acceptance, broader session isolation, host restart and a
+clean reproducible target build remain unverified. Gateway credentials can
+grant broad authority; the pilot is not approved for confidential production
+use. See [test report](docs/test-report.md), [deployment](docs/deployment.md),
+and [security](docs/security.md) for details and limitations.
+
+## Original upstream guide
+
+The following sections are retained for attribution and historical reference;
+they do not describe the security model or setup of this development fork.
+
 > Connect AI agents — OpenClaw or native Claude Code — as first-class citizens in a self-hosted [Buzz](https://github.com/block/buzz) workspace.
 
 [![ClawHub](https://img.shields.io/badge/%F0%9F%A6%9E_ClawHub-buzz--acp-E5533D)](https://clawhub.ai/darrenjrobinson/skills/buzz-acp)
@@ -438,3 +468,7 @@ buzz-acp/
 Apache 2.0 — see [LICENSE](LICENSE).
 
 Built by [Darren Robinson](https://github.com/darrenjrobinson) with Marvin (OpenClaw agent) and Zaphoid (Claude Code agent).
+
+## Development safety notice
+
+The Megatechnik development branch is experimental and not production-ready. See the [test report](docs/test-report.md); the original upstream setup instructions do not describe the current connector.

@@ -16,8 +16,10 @@ the reply, then posts the reply to the Buzz channel using buzz-cli.
 Environment variables:
     OPENCLAW_URL            OpenClaw base URL  (default: http://localhost:18789)
     OPENCLAW_API_KEY        OpenClaw API key   (required if auth is enabled)
-    OPENCLAW_SESSION_KEY    Session key        (default: agent:main:buzz:marvin)
-    OPENCLAW_AGENT_NAME     Display name for logs (default: Marvin)
+    OPENCLAW_AGENT_ID       Explicit OpenClaw agent ID (required)
+    OPENCLAW_SESSION_MODE   acp-session, per-message or fixed (default: acp-session)
+    OPENCLAW_SESSION_KEY    Explicit session key required for fixed mode
+    OPENCLAW_AGENT_NAME     Display name for logs (default: agent ID)
     BUZZ_RELAY_URL          Buzz relay URL     (for buzz-cli)
     BUZZ_PRIVATE_KEY        Agent Nostr private key (for buzz-cli)
 
@@ -32,6 +34,7 @@ import sys
 import json
 import os
 import re
+import ssl
 import subprocess
 import threading
 import uuid
@@ -42,13 +45,35 @@ from urllib.error import URLError, HTTPError
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-OPENCLAW_URL      = os.environ.get("OPENCLAW_URL", "http://localhost:18789")
-OPENCLAW_API_KEY  = os.environ.get("OPENCLAW_API_KEY", "")
-SESSION_KEY       = os.environ.get("OPENCLAW_SESSION_KEY", "agent:main:buzz:marvin")
-AGENT_NAME        = os.environ.get("OPENCLAW_AGENT_NAME", "Marvin")
+OPENCLAW_URL = os.environ.get("OPENCLAW_URL", "http://localhost:18789")
+OPENCLAW_CA_FILE = os.environ.get("OPENCLAW_CA_FILE", "")
 
-# Path to buzz-cli binary
-BUZZ_CLI = os.environ.get("BUZZ_CLI", "/home/marvin/.local/bin/buzz")
+def _open_gateway(request, timeout):
+    if OPENCLAW_CA_FILE:
+        context = ssl.create_default_context(cafile=OPENCLAW_CA_FILE)
+        return urlopen(request, timeout=timeout, context=context)
+    return urlopen(request, timeout=timeout)
+
+def _secret(name):
+    value, path = os.environ.get(name, ""), os.environ.get(name + "_FILE", "")
+    if value and path:
+        raise ValueError(f"{name} and {name}_FILE are mutually exclusive")
+    return open(path, encoding="utf-8").read().strip() if path else value
+OPENCLAW_API_KEY = _secret("OPENCLAW_API_KEY")
+AGENT_ID = os.environ.get("OPENCLAW_AGENT_ID", "")
+if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", AGENT_ID):
+    raise ValueError("OPENCLAW_AGENT_ID must be a valid explicit agent ID")
+SESSION_MODE = os.environ.get("OPENCLAW_SESSION_MODE", "acp-session")
+if SESSION_MODE not in ("acp-session", "per-message", "fixed"):
+    raise ValueError("Invalid OPENCLAW_SESSION_MODE")
+SESSION_KEY = os.environ.get("OPENCLAW_SESSION_KEY", "")
+if SESSION_MODE == "fixed" and not SESSION_KEY:
+    raise ValueError("fixed mode requires OPENCLAW_SESSION_KEY")
+AGENT_NAME = os.environ.get("OPENCLAW_AGENT_NAME", AGENT_ID)
+BUZZ_CLI = os.environ.get("BUZZ_CLI", "buzz")
+OPENCLAW_TIMEOUT = float(os.environ.get("OPENCLAW_TIMEOUT", "300"))
+if os.environ.get("BUZZ_PRIVATE_KEY_FILE"):
+    os.environ["BUZZ_PRIVATE_KEY"] = _secret("BUZZ_PRIVATE_KEY")
 
 # ---------------------------------------------------------------------------
 # Logging — stderr only (stdout is the ACP wire)
@@ -63,7 +88,7 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # ACP constants
 # ---------------------------------------------------------------------------
-ACP_VERSION   = "2.0.0"   # Protocol v2 — buzz-acp delivers base_prompt via session/new systemPrompt
+ACP_VERSION   = 2   # Protocol v2 — buzz-acp delivers base_prompt via session/new systemPrompt
 CAPABILITIES  = {"streaming": True, "cancellation": True, "sessions": True}
 
 # ---------------------------------------------------------------------------
@@ -73,8 +98,9 @@ CAPABILITIES  = {"streaming": True, "cancellation": True, "sessions": True}
 _sessions: dict[str, dict] = {}
 _sessions_lock = threading.Lock()
 
-# Active run cancel events: req_id → threading.Event
+# Active run cancel events keyed by ACP session, not JSON-RPC request id.
 _active_runs: dict = {}
+_active_runs_lock = threading.Lock()
 
 # ---------------------------------------------------------------------------
 # Wire helpers
@@ -207,57 +233,89 @@ def _post_to_buzz(channel_id: str, content: str, reply_to: str | None = None) ->
         cmd.extend(["--reply-to", reply_to])
 
     try:
+        # The Buzz CLI needs its own identity, not the OpenClaw gateway key.
+        child_env = os.environ.copy()
+        child_env.pop("OPENCLAW_API_KEY", None)
+        child_env.pop("OPENCLAW_API_KEY_FILE", None)
         result = subprocess.run(
             cmd,
             input=content,
             capture_output=True,
             text=True,
             timeout=30,
+            env=child_env,
         )
         if result.returncode == 0:
             log.info("posted reply to channel %s (reply_to=%s)", channel_id, reply_to or "none")
             return True
         else:
-            log.error("buzz-cli failed (rc=%d): %s", result.returncode, result.stderr.strip())
+            log.error("buzz-cli failed (rc=%d)", result.returncode)
             return False
     except Exception as exc:
-        log.error("buzz-cli exception: %s", exc)
+        log.error("buzz-cli execution failed (%s)", type(exc).__name__)
         return False
 
 
 # ---------------------------------------------------------------------------
 # OpenClaw call
 # ---------------------------------------------------------------------------
-def _call_openclaw(session_id: str, user_text: str, system_prompt: str,
-                   cancel: threading.Event) -> str:
-    with _sessions_lock:
-        session = _sessions.setdefault(session_id, {"history": [], "system_prompt": system_prompt})
-        history = session["history"]
-        # Build messages: system prompt first, then conversation history
-        messages = []
-        sys_content = session["system_prompt"] or system_prompt
-        if sys_content:
-            messages.append({"role": "system", "content": sys_content})
-        messages.extend(history)
-        messages.append({"role": "user", "content": user_text})
+def _verify_agent_target():
+    """Fail closed unless the Gateway's model inventory lists this exact agent.
 
-    url     = f"{OPENCLAW_URL.rstrip('/')}/v1/chat/completions"
-    payload = json.dumps({
-        "model":       "openclaw",
-        "messages":    messages,
-        "stream":      True,
-        "session_key": SESSION_KEY,
-    }).encode()
-    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    This requires read access to /v1/models; an unavailable endpoint is not
+    evidence that an agent exists. Never fall back to the default agent.
+    """
+    headers = {"Accept": "application/json"}
     if OPENCLAW_API_KEY:
         headers["Authorization"] = f"Bearer {OPENCLAW_API_KEY}"
+    request = Request(f"{OPENCLAW_URL.rstrip('/')}/v1/models", headers=headers, method="GET")
+    with _open_gateway(request, timeout=OPENCLAW_TIMEOUT) as response:
+        data = json.load(response)
+    models = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(models, list) or not any(isinstance(item, dict) and item.get("id") == f"openclaw/{AGENT_ID}" for item in models):
+        raise RuntimeError("Configured OpenClaw agent not found")
 
+
+def _bounded_stream_lines(response, limit=2 * 1024 * 1024):
+    """Read HTTP stream lines with a bounded allocation, failing closed."""
+    if not callable(getattr(response, 'readline', None)):
+        for line in response:
+            if len(line) > limit:
+                raise RuntimeError("OpenClaw stream line exceeds size limit")
+            yield line
+        return
+    while True:
+        line = response.readline(limit + 1)
+        if not line:
+            return
+        if len(line) > limit:
+            raise RuntimeError("OpenClaw stream line exceeds size limit")
+        yield line
+
+
+def _call_openclaw(session_id: str, user_text: str, system_prompt: str,
+                   cancel: threading.Event) -> str:
+    # OpenClaw owns conversation history; do not resend it on each turn.
+    messages = [{"role": "user", "content": user_text}]
+    payload_obj = {"model": f"openclaw/{AGENT_ID}", "messages": messages, "stream": True}
+    if SESSION_MODE == "acp-session":
+        payload_obj["user"] = f"buzz-connector-{AGENT_ID}-{session_id}"
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if SESSION_MODE == "fixed":
+        headers["x-openclaw-session-key"] = SESSION_KEY
+    if OPENCLAW_API_KEY:
+        headers["Authorization"] = f"Bearer {OPENCLAW_API_KEY}"
+    url = f"{OPENCLAW_URL.rstrip('/')}/v1/chat/completions"
+    payload = json.dumps(payload_obj).encode()
     req    = Request(url, data=payload, headers=headers, method="POST")
     chunks = []
+    reply_bytes = 0
+    max_reply_bytes = 1024 * 1024
+    complete = False
 
     try:
-        with urlopen(req, timeout=300) as resp:
-            for raw in resp:
+        with _open_gateway(req, timeout=OPENCLAW_TIMEOUT) as resp:
+            for raw in _bounded_stream_lines(resp):
                 if cancel.is_set():
                     break
                 line = raw.decode("utf-8").rstrip()
@@ -265,23 +323,38 @@ def _call_openclaw(session_id: str, user_text: str, system_prompt: str,
                     continue
                 data = line[6:]
                 if data.strip() == "[DONE]":
+                    complete = True
                     break
                 try:
                     chunk = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                token = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError("Invalid OpenClaw stream") from exc
+                if chunk.get("error"):
+                    raise RuntimeError("OpenClaw stream reported an error")
+                choices = chunk.get("choices", [])
+                if not isinstance(choices, list):
+                    raise RuntimeError("Invalid OpenClaw choices")
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise RuntimeError("Invalid OpenClaw choice")
+                    reason = choice.get("finish_reason")
+                    if reason is not None and reason != "stop":
+                        raise RuntimeError("OpenClaw did not finish normally")
+                token = choices[0].get("delta", {}).get("content", "") if choices else ""
                 if token:
+                    if not isinstance(token, str):
+                        raise RuntimeError("Invalid OpenClaw content")
+                    reply_bytes += len(token.encode("utf-8"))
+                    if reply_bytes > max_reply_bytes:
+                        raise RuntimeError("OpenClaw reply exceeds size limit")
                     chunks.append(token)
-                    _notify("agent/stream", {"session_id": session_id, "content": token})
     except (HTTPError, URLError) as exc:
-        log.error("OpenClaw request failed: %s", exc)
+        log.error("OpenClaw request failed (%s)", type(exc).__name__)
         raise
 
+    if not cancel.is_set() and not complete:
+        raise RuntimeError("OpenClaw stream ended before completion")
     reply = "".join(chunks)
-    with _sessions_lock:
-        _sessions[session_id]["history"].append({"role": "user", "content": user_text})
-        _sessions[session_id]["history"].append({"role": "assistant", "content": reply})
     return reply
 
 
@@ -290,11 +363,11 @@ def _call_openclaw(session_id: str, user_text: str, system_prompt: str,
 # ---------------------------------------------------------------------------
 
 def _handle_initialize(req_id, params: dict) -> None:
-    log.info("initialize from %s", params.get("client_info", {}).get("name", "?"))
+    log.info("initialize from %s", params.get("clientInfo", {}).get("name", "?"))
     _respond(req_id, {
         "protocolVersion": ACP_VERSION,
-        "serverInfo": {"name": f"buzz-acp ({AGENT_NAME})", "version": "1.1.0"},
-        "capabilities": CAPABILITIES,
+        "agentInfo": {"name": f"buzz-acp ({AGENT_NAME})", "version": "1.1.0"},
+        "agentCapabilities": {},
     })
 
 
@@ -312,8 +385,6 @@ def _handle_session_new(req_id, params: dict) -> None:
 
     log.info("session/new id=%s sysprompt_len=%d params_keys=%s",
              session_id, len(system_prompt), list(params.keys()))
-    if system_prompt:
-        log.info("session/new systemPrompt preview: %s", system_prompt[:200])
 
     _respond(req_id, {"sessionId": session_id})
 
@@ -342,93 +413,70 @@ def _extract_user_text(params: dict) -> str:
 def _handle_session_prompt(req_id, params: dict) -> None:
     """Handle session/prompt — buzz-acp's main message delivery method.
 
-    Flow:
-    1. Extract the full prompt text (contains [Base], [Context], [Event] blocks)
-    2. Parse channel UUID and reply-to from [Context]
-    3. Extract the actual user message from [Event]
-    4. If no systemPrompt was delivered in session/new, parse [Base] from the prompt
-    5. Call OpenClaw for the reply
-    6. Post the reply to the Buzz channel using buzz-cli
-    7. Return stopReason to buzz-acp
+    Only a trusted direct-child harness may supply structured route metadata.
+    Validate author, channel and session scope, reserve the event against replay,
+    then invoke OpenClaw and post the completed reply to the verified event.
+    Prompt text is never used as routing authority.
     """
-    session_id = params.get("sessionId") or params.get("session_id") or str(uuid.uuid4())
-    raw_prompt = _extract_user_text(params)
-
-    # Ensure session exists
-    with _sessions_lock:
-        if session_id not in _sessions:
-            _sessions[session_id] = {"history": [], "system_prompt": ""}
-
-    if not raw_prompt:
-        _respond(req_id, {"stopReason": "end_turn"})
+    # This path is only safe behind the pinned, trusted direct-child harness.
+    if os.environ.get("BUZZ_CONNECTOR_TRUSTED_HARNESS") != "1":
+        _error(req_id, -32001, "Trusted harness required; connector disabled")
         return
-
-    log.info("session/prompt session=%s prompt_len=%d", session_id, len(raw_prompt))
-
-    # Parse context from the prompt
-    ctx = _parse_context(raw_prompt)
-    event_id = _parse_event_id(raw_prompt)
-    channel_id = ctx["channel_id"]
-    reply_to = ctx["reply_to"] or event_id
-
-    log.info("context: channel=%s scope=%s reply_to=%s",
-             channel_id, ctx["scope"], reply_to or "none")
-
-    # If no systemPrompt was delivered via session/new, try to extract [Base] from prompt
-    with _sessions_lock:
-        if not _sessions[session_id]["system_prompt"]:
-            # Legacy agent path: base_prompt is in the prompt text as [Base] section
-            base_match = re.search(
-                r'\[Base\]\s*\n(.*?)(?:\n\[|\Z)',
-                raw_prompt,
-                re.DOTALL
-            )
-            if base_match:
-                _sessions[session_id]["system_prompt"] = base_match.group(1).strip()
-                log.info("extracted [Base] section (%d chars) from prompt text",
-                         len(_sessions[session_id]["system_prompt"]))
-
-    # Extract the actual user message
-    user_message = _extract_user_message(raw_prompt)
-
-    if not user_message:
-        log.warning("could not extract user message from prompt, using raw prompt")
-        user_message = raw_prompt
-
-    log.info("user message: %s", user_message[:200])
-
-    cancel = threading.Event()
-    _active_runs[req_id] = cancel
-
     try:
-        # 1. Get reply from OpenClaw
-        system_prompt = _sessions.get(session_id, {}).get("system_prompt", "")
-        reply = _call_openclaw(session_id, user_message, system_prompt, cancel)
-
-        if cancel.is_set():
-            _respond(req_id, {"stopReason": "cancelled"})
-            return
-
-        log.info("openclaw reply (%d chars): %s", len(reply), reply[:200])
-
-        # 2. Post the reply to the Buzz channel
-        if channel_id and reply.strip():
-            posted = _post_to_buzz(channel_id, reply.strip(), reply_to)
-            if posted:
-                log.info("reply posted to buzz channel %s", channel_id)
-            else:
-                log.error("failed to post reply to buzz channel %s", channel_id)
-        else:
-            log.warning("no channel_id or empty reply — cannot post to buzz (channel=%s, reply_len=%d)",
-                       channel_id, len(reply))
-
+        from routing_metadata import parse_access_policy, validate_harness_payload
+        from replay_guard import ReplayGuard
+        mode, authors, channels = parse_access_policy(
+            os.environ.get("BUZZ_ACP_RESPOND_TO", "owner-only"),
+            os.environ.get("BUZZ_ACP_AGENT_OWNER", ""),
+            [x.strip() for x in os.environ.get("BUZZ_ACP_RESPOND_TO_ALLOWLIST", "").split(",") if x.strip()],
+            [x.strip() for x in os.environ.get("BUZZ_ALLOWED_CHANNELS", "").split(",") if x.strip()])
+        meta = params.get("_meta", {}).get("megatechnik.buzz.route.v1")
+        if mode == "nobody" or not isinstance(meta, dict):
+            raise ValueError("request denied")
+        checked_authors = {meta.get("author_id")} if mode == "anyone" else authors
+        route, user_message = validate_harness_payload(meta, checked_authors, channels)
+        session_id = params.get("sessionId")
+        with _sessions_lock:
+            if session_id not in _sessions:
+                raise ValueError("unknown session")
+            session = _sessions[session_id]
+            scope = (route.channel_id, route.thread_root)
+            if session.get("buzz_scope", scope) != scope:
+                raise ValueError("session scope mismatch")
+            session["buzz_scope"] = scope
+        state_path = os.environ.get("BUZZ_REPLAY_DB", "")
+        if not state_path:
+            raise ValueError("replay database required")
+        guard = ReplayGuard(state_path)
+        try:
+            _verify_agent_target()
+            cancel = threading.Event()
+            with _active_runs_lock:
+                if session_id in _active_runs:
+                    raise RuntimeError("session already has an active turn")
+                _active_runs[session_id] = cancel
+            try:
+                if not guard.reserve(route.event_id):
+                    raise ValueError("duplicate or previously attempted event")
+                try:
+                    reply = _call_openclaw(session_id, user_message, "", cancel)
+                    if cancel.is_set() or not reply.strip():
+                        raise RuntimeError("turn cancelled or empty")
+                    if not _post_to_buzz(route.channel_id, reply, route.event_id):
+                        raise RuntimeError("publication failed")
+                    guard.finish(route.event_id, True)
+                except Exception:
+                    guard.finish(route.event_id, False)
+                    raise
+            finally:
+                with _active_runs_lock:
+                    _active_runs.pop(session_id, None)
+        finally:
+            guard.close()
         _respond(req_id, {"stopReason": "end_turn"})
-
     except Exception as exc:
-        log.error("session/prompt failed: %s", exc)
-        _error(req_id, -32000, f"OpenClaw error: {exc}")
-    finally:
-        _active_runs.pop(req_id, None)
+        log.error("request failed (%s)", type(exc).__name__)
+        _error(req_id, -32001, "Request rejected or execution failed")
 
 
 def _handle_session_end(req_id, params: dict) -> None:
@@ -442,13 +490,15 @@ def _handle_session_end(req_id, params: dict) -> None:
 
 def _handle_session_cancel(req_id, params: dict) -> None:
     """Cancel an in-flight prompt (notification — may not have req_id)."""
-    target = params.get("id") or params.get("req_id")
-    ev = _active_runs.get(target)
+    target = params.get("sessionId")
+    with _active_runs_lock:
+        ev = _active_runs.get(target)
+        if ev:
+            ev.set()
     if ev:
-        ev.set()
-        log.info("session/cancel: cancelled %s", target)
+        log.info("session/cancel: cancelled session")
     if req_id is not None:
-        _respond(req_id, {"cancelled": ev is not None})
+        _respond(req_id, {})
 
 
 def _handle_session_set_config_option(req_id, params: dict) -> None:
@@ -462,31 +512,8 @@ def _handle_session_set_model(req_id, params: dict) -> None:
 
 
 def _handle_agent_run(req_id, params: dict) -> None:
-    """Legacy agent/run handler (some ACP clients still use this)."""
-    session_id = params.get("session_id") or str(uuid.uuid4())
-    user_text = _extract_user_text(params)
-
-    with _sessions_lock:
-        if session_id not in _sessions:
-            _sessions[session_id] = {"history": [], "system_prompt": ""}
-
-    if not user_text:
-        _respond(req_id, {"session_id": session_id, "content": "", "stop_reason": "end_turn"})
-        return
-
-    log.info("agent/run session=%s len=%d", session_id, len(user_text))
-    cancel = threading.Event()
-    _active_runs[req_id] = cancel
-
-    try:
-        system_prompt = _sessions.get(session_id, {}).get("system_prompt", "")
-        reply = _call_openclaw(session_id, user_text, system_prompt, cancel)
-        stop_reason = "cancelled" if cancel.is_set() else "end_turn"
-        _respond(req_id, {"session_id": session_id, "content": reply, "stop_reason": stop_reason})
-    except Exception as exc:
-        _error(req_id, -32000, f"OpenClaw error: {exc}")
-    finally:
-        _active_runs.pop(req_id, None)
+    """Fail closed: legacy requests have no authenticated Buzz routing metadata."""
+    _error(req_id, -32001, "Buzz routing metadata is not authenticated; connector disabled")
 
 
 def _handle_agent_cancel(req_id, params: dict) -> None:
@@ -516,8 +543,7 @@ HANDLERS = {
 # Main loop
 # ---------------------------------------------------------------------------
 def main() -> None:
-    log.info("starting — agent=%s relay=%s session=%s buzz_cli=%s",
-             AGENT_NAME, OPENCLAW_URL, SESSION_KEY, BUZZ_CLI)
+    log.info("starting connector")
     for raw_line in sys.stdin:
         raw_line = raw_line.strip()
         if not raw_line:

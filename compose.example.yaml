@@ -1,0 +1,28 @@
+# DEVELOPMENT ONLY: not approved for deployment; provide private env and secrets first.
+x-agent: &agent
+  image: megatechnik/buzz-openclaw-acp:dev
+  build:
+    context: .
+    dockerfile: Dockerfile.full
+  init: false
+  # A successful Buzz shutdown must not automatically restart the agent.
+  # Unlike unless-stopped, on-failure does not restart after daemon reboot.
+  restart: on-failure
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  mem_limit: 512m
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+  networks: [connector]
+services:
+  buzz-documentation:
+    <<: *agent
+    env_file: [./config/documentation.env]
+    volumes: [./state/documentation:/state, ./secrets/documentation:/run/secrets:ro]
+  buzz-support:
+    <<: *agent
+    env_file: [./config/support.env]
+    volumes: [./state/support:/state, ./secrets/support:/run/secrets:ro]
+networks:
+  connector: {}

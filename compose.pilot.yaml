@@ -1,0 +1,33 @@
+# Experimental pilot only: no production acceptance; see docs/deployment.md.
+x-agent: &agent
+  image: megatechnik/buzz-openclaw-acp:dev-guard
+  init: false
+  restart: on-failure
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  mem_limit: 384m
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+  extra_hosts:
+    - "openclaw-gateway:${OPENCLAW_GATEWAY_IP:?set OPENCLAW_GATEWAY_IP}"
+  networks: [connector]
+services:
+  buzz-documentation:
+    <<: *agent
+    env_file: [./config/documentation.env]
+    volumes:
+      - ../test-agent/buzz-private-key:/run/secrets/buzz:ro
+      - ../test-agent/gateway-secret:/run/secrets/gateway:ro
+      - ../test-agent/state:/state
+      - ./gateway-ca.pem:/run/secrets/ca.pem:ro
+  buzz-support:
+    <<: *agent
+    env_file: [./config/support.env]
+    volumes:
+      - ../test-support/buzz-private-key:/run/secrets/buzz:ro
+      - ../test-support/gateway-secret:/run/secrets/gateway:ro
+      - ../test-support/state:/state
+      - ./gateway-ca.pem:/run/secrets/ca.pem:ro
+networks:
+  connector: {}

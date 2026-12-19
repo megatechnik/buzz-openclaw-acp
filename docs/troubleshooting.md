@@ -1,5 +1,32 @@
 # Troubleshooting
 
+## Experimental Megatechnik pilot
+
+The pilot Compose project has a separate startup unit
+`buzz-openclaw-pilot.service`. Access requires the host's administrative
+permissions. `systemctl status buzz-openclaw-pilot.service` shows the oneshot
+unit, not live agent connectivity. From the project directory, use
+`docker compose ps` and `docker compose logs --tail=100` for container state
+and recent diagnostics. Logs may contain sensitive metadata; do not publish
+them without review. Never output env files or secret contents while debugging.
+
+If an employee receives no reply, check relay and channel membership, the
+selected channel filter, both harness and adapter allowlists, then the harness
+logs. A first employee test was rejected by the author allowlist before the employee was
+added; a successful repeat has not yet been observed. A healthy container only
+proves harness process liveness. Do not erase replay state to retry: an earlier
+request or publication may already have succeeded.
+
+The pilot uses separate Buzz key files and state per agent; protect and back
+them up according to the host's existing secret-backup policy. Never generate a
+replacement relay signing key to repair an agent identity. Validate restored
+identity and membership in a controlled test before enabling it.
+
+> **Upstream reference only.** Commands and examples below describe the
+> original author's deployment and may not apply to the Megatechnik fork.
+> Do not change relay keys, databases or services based on this page. Consult
+> [test report](test-report.md) and [deployment notes](deployment.md).
+
 ## Relay won't start: `NoSuchBucket` error
 
 **Symptom:** relay exits with `git conformance probe failed: s3 backend error: NoSuchBucket`
