@@ -16,7 +16,9 @@ results from open acceptance criteria; it contains no deployment credentials.
   again. After the stream-fix rollout, the support container was restarted and
   both pilot containers reported healthy; the support log subsequently recorded
   a published reply. The health check alone does not prove end-to-end connectivity.
-- Locally, 50 unit, 2 integration and 4 security tests passed. Simulated
+- Locally, 50 unit, 2 integration and 5 security tests passed. A simulated
+  concurrent request to a busy channel was rejected while another channel
+  proceeded; it was not queued. Live concurrent behavior remains unverified. Simulated
   Gateway authentication failure, connection failure and timeout did not publish
   or automatically retry an event. These are mocks, not live outage tests. Replay
   tests include reopening after an abrupt process exit, not interruption of a real
